@@ -1,0 +1,53 @@
+From 9f84db95a987132d5f10309f50bf74a00b5a71c8 Mon Sep 17 00:00:00 2001
+From: MrShockWAVEog <shovon129131@gmail.com>
+Date: Sat, 26 Dec 2026 15:59:45 +0600
+Subject: [PATCH] CameraService: honor advertised 8000x6000 remosaic JPEG
+ streams
+
+Check Xiaomi super-resolution output configurations before rounding a requested 48 MP JPEG down to the normal stream table. Leave all other sizes, formats and maximum-resolution sessions unchanged.
+---
+ .../utils/SessionConfigurationUtils.cpp       | 31 +++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/services/camera/libcameraservice/utils/SessionConfigurationUtils.cpp b/services/camera/libcameraservice/utils/SessionConfigurationUtils.cpp
+index 42b59d4..0f9ff1b 100644
+--- a/services/camera/libcameraservice/utils/SessionConfigurationUtils.cpp
++++ b/services/camera/libcameraservice/utils/SessionConfigurationUtils.cpp
+@@ -215,6 +215,37 @@ bool roundBufferDimensionNearest(int32_t width, int32_t height,
+         }
+     }
+
++    // Merlin advertises its remosaic JPEG stream only in Xiaomi's vendor table.
++    // Keep the standard choice for all other sizes, formats and camera providers.
++    if (!maxResolution && format == HAL_PIXEL_FORMAT_BLOB &&
++            dataSpace == HAL_DATASPACE_V0_JFIF && width == 8000 && height == 6000 &&
++            (bestWidth != width || bestHeight != height)) {
++        auto cache = VendorTagDescriptorCache::getGlobalVendorTagCache();
++        sp<VendorTagDescriptor> tags;
++        if (cache != nullptr) {
++            cache->getVendorTagDescriptor(info.getVendorId(), &tags);
++        } else {
++            tags = VendorTagDescriptor::getGlobalVendorTagDescriptor();
++        }
++        uint32_t tag;
++        if (tags != nullptr && CameraMetadata::getTagFromName(
++                "com.xiaomi.scaler.availableSuperResolutionStreamConfigurations",
++                tags.get(), &tag) == OK) {
++            const auto configs = info.find(tag);
++            if (configs.type == TYPE_INT32 && configs.count % 4 == 0) {
++                for (size_t i = 0; i < configs.count; i += 4) {
++                    const auto* entry = configs.data.i32 + i;
++                    if (entry[0] == format && entry[1] == width && entry[2] == height &&
++                            entry[3] == ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT) {
++                        bestWidth = width;
++                        bestHeight = height;
++                        break;
++                    }
++                }
++            }
++        }
++    }
++
+     if (isPriviledgedClient == true && bestWidth == -1 &&
+             (format == HAL_PIXEL_FORMAT_RAW10 || format == HAL_PIXEL_FORMAT_RAW12 ||
+             format == HAL_PIXEL_FORMAT_RAW16 || format == HAL_PIXEL_FORMAT_RAW_OPAQUE)) {
